@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TYPING (T9 web)</title>
+<style>
+  body { margin:0; background:#000; color:#0f0; font-family: monospace; display:flex; flex-direction:column; align-items:center; min-height:100vh; }
+  #out { width:300px; min-height:2.5em; margin-top:16px; font-size:20px; word-wrap:break-word; border-bottom:1px solid #0f0; padding-bottom:6px; }
+  #cands { width:300px; min-height:2.5em; margin-top:8px; font-size:16px; line-height:1.6; }
+  #cands span { display:inline-block; margin:2px 6px 2px 0; padding:2px 6px; cursor:pointer; border:1px solid transparent; }
+  #cands span:hover, #cands span.sel { border-color:#0f0; background:#031; }
+  #pad { display:grid; grid-template-columns:repeat(3,100px); gap:0; margin-top:16px; }
+  button { width:100px; height:100px; background:#e6e6e6; color:#000; border:0; font:14px monospace; cursor:pointer; }
+  button:active { background:#999; }
+  button .d { display:block; font-size:28px; font-weight:bold; }
+  #bar { margin-top:10px; }
+  #bar button { width:auto; height:40px; padding:0 12px; font-size:14px; }
+  #status { margin-top:8px; font-size:12px; color:#080; }
+</style>
+</head>
+<body>
+<div id="out"></div>
+<div id="cands"></div>
+<div id="pad"></div>
+<div id="bar">
+  <button onclick="backspace()">back</button>
+  <button onclick="addChar(' ')">space</button>
+  <button onclick="clearAll()">clear</button>
+</div>
+<div id="status">loading…</div>
+
+<script>
+const KEYS = { 1:"abc",2:"def",3:"ghi",4:"jkl",5:"mno",6:"pqrs",7:"tuv",8:"wxyz" };
+const DIGIT = {};
+for (const d in KEYS) for (const c of KEYS[d]) DIGIT[c] = d;
+
+let words = [];        // [{w, n}] in dictionary order (most common first)
+let typed = "";        // digits pressed so far, e.g. "43556"
+let text = "";         // committed text
+let cands = [];        // current candidate list
+let sel = 0;
+
+const pad = document.getElementById("pad");
+const outEl = document.getElementById("out");
+const candEl = document.getElementById("cands");
+const statusEl = document.getElementById("status");
+
+// Build keypad: 1..8 then a blank cell (clear digits) at position 0 like the sketch
+const order = [1,2,3,4,5,6,7,8];
+order.forEach(d => {
+  const b = document.createElement("button");
+  b.innerHTML = `<span class="d">${d}</span>${KEYS[d]}`;
+  b.onclick = () => pressDigit(String(d));
+  pad.appendChild(b);
+});
+const blank = document.createElement("button");
+blank.innerHTML = `<span class="d">0</span>new`;
+blank.onclick = () => { typed = ""; refresh(); };
+pad.appendChild(blank);
+
+function refresh() {
+  // Candidates = words whose T9 code starts with the typed digits (first 12 shown)
+  cands = typed ? words.filter(x => x.n.startsWith(typed)).map(x => x.w) : [];
+  sel = 0;
+  candEl.innerHTML = "";
+  cands.slice(0, 12).forEach((w, i) => {
+    const s = document.createElement("span");
+    s.textContent = w;
+    s.onclick = () => pick(i);
+    candEl.appendChild(s);
+  });
+  statusEl.textContent = typed ? `${typed} → ${cands.length} match${cands.length===1?"":"es"}` : "";
+  outEl.textContent = text + (typed ? "[" + typed + "]" : "");
+}
+
+function pressDigit(d) {
+  typed += d;
+  refresh();
+}
+
+function pick(i) {
+  const w = cands[i];
+  if (!w) return;
+  text += w + " ";
+  typed = "";
+  refresh();
+}
+
+function addChar(c) { text += c; refresh(); }
+
+function backspace() {
+  if (typed) typed = typed.slice(0, -1);
+  else text = text.slice(0, -1);
+  refresh();
+}
+
+function clearAll() { typed = ""; text = ""; refresh(); }
+
+// Keyboard: digits 1-8 type digits, Enter/Space picks first candidate, Backspace deletes
+document.addEventListener("keydown", e => {
+  if (/^[1-8]$/.test(e.key)) { pressDigit(e.key); e.preventDefault(); }
+  else if (e.key === "Enter" || (e.key === " " && typed)) { pick(0); e.preventDefault(); }
+  else if (e.key === " ") { addChar(" "); e.preventDefault(); }
+  else if (e.key === "Backspace") { backspace(); e.preventDefault(); }
+  else if (e.key === "Escape") clearAll();
+});
+
+fetch("words.json").then(r => r.json()).then(data => {
+  words = data.words;
+  statusEl.textContent = `${words.length} words loaded`;
+  refresh();
+}).catch(err => { statusEl.textContent = "could not load words.json: " + err; });
+</script>
+</body>
+</html>
