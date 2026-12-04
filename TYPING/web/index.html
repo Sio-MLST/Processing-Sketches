@@ -19,6 +19,7 @@
   button .d { display:block; font-size:26px; font-weight:bold; line-height:1; }
   button .l { display:block; font-size:12px; line-height:1.2; }
   #cands span.gen { font-style:italic; }
+  #modelBtn { width:auto; height:auto; border-radius:4px; font-size:12px; padding:3px 8px; margin-top:6px; border-width:1px; }
 </style>
 </head>
 <body>
@@ -27,11 +28,13 @@
     <div id="out"></div>
     <div id="cands"></div>
     <div id="status">loading…</div>
+    <button id="modelBtn" onclick="toggleModel()">model: MLP</button>
   </div>
   <div id="pad"></div>
 </div>
 
 <script src="lm.js"></script>
+<script src="tinyword.js"></script>
 <script>
 // Nokia 3310 layout: 1 . , | 2 abc | 3 def / 4 ghi | 5 jkl | 6 mno / 7 pqrs | 8 tuv | 9 wxyz / * clear | 0 space | # back
 const KEYS = { 2:"abc", 3:"def", 4:"ghi", 5:"jkl", 6:"mno", 7:"pqrs", 8:"tuv", 9:"wxyz" };
@@ -39,6 +42,8 @@ const KEYS = { 2:"abc", 3:"def", 4:"ghi", 5:"jkl", 6:"mno", 7:"pqrs", 8:"tuv", 9
 let words = [];        // [{w, n}] in dictionary order (most common first)
 let dictSet = new Set();
 let lmModel = null;    // tiny char LM from lm.json (see train_lm.py)
+let twModel = null, twTok = null;  // TinyWord-v2-128k weights + tokenizer (tinyword.js)
+let useTW = false;     // false = MLP, true = TinyWord
 let typed = "";        // digits pressed so far, e.g. "2253"
 let text = "";         // committed text
 let cands = [];
@@ -73,9 +78,12 @@ layout.forEach(k => {
 function refresh() {
   // LM suggestions first (ranked by model), then dictionary words the LM did not already give
   let gen = [];
-  if (typed && lmModel) {
+  if (typed && useTW && twModel) {
+    gen = twCandidates(twModel, twTok, typed, { beam: 30, out: 12 });
+  } else if (typed && lmModel) {
     gen = lmCandidates(lmModel, typed.split("").map(Number), { out: 12 }).map(x => x.w);
   }
+  document.getElementById("modelBtn").textContent = "model: " + (useTW ? "TinyWord" : "MLP");
   const dict = typed ? words.filter(x => x.n.startsWith(typed)).map(x => x.w) : [];
   const seen = new Set();
   cands = [];
@@ -89,7 +97,7 @@ function refresh() {
     s.onclick = () => pick(i);
     candEl.appendChild(s);
   });
-  const ready = lmModel && words.length;
+  const ready = lmModel && words.length && (!useTW || twModel);
   statusEl.textContent = typed ? `${typed} → ${cands.length} suggestion${cands.length===1?"":"s"}` : (ready ? `${words.length} words + LM` : "loading…");
   outEl.textContent = text + (typed ? "[" + typed + "]" : "");
 }
@@ -124,6 +132,12 @@ document.addEventListener("keydown", e => {
   else if (e.key === "Escape" || e.key === "*") clearAll();
 });
 
+function toggleModel() {
+  if (!twModel) { useTW = false; }   // TinyWord not loaded yet: stay on MLP
+  else useTW = !useTW;
+  refresh();
+}
+
 Promise.all([
   fetch("words.json").then(r => r.json()),
   fetch("lm.json").then(r => r.json()),
@@ -132,6 +146,17 @@ Promise.all([
   dictSet = new Set(words.map(x => x.w));
   lmModel = model;
   refresh();
+  // TinyWord is larger; load it after the page is usable
+  return Promise.all([
+    fetch("tinyword_weights.json").then(r => r.json()),
+    fetch("tinyword_tokenizer.json").then(r => r.json()),
+  ]).then(([wJson, tokJson]) => {
+    const bin = Uint8Array.from(atob(wJson.b64), c => c.charCodeAt(0));
+    twModel = twParseSafetensors(bin.buffer);
+    twTok = twParseTokenizer(tokJson);
+    statusEl.textContent = "TinyWord loaded";
+    refresh();
+  });
 }).catch(err => { statusEl.textContent = "could not load data: " + err; });
 </script>
 </body>
