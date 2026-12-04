@@ -14,13 +14,13 @@ from wordfreq import top_n_list, zipf_frequency
 
 rng = np.random.default_rng(0)
 
-K = 3            # context length (previous chars)
-EMB = 4          # embedding size per char
-HID = 24         # hidden units
+K = 4            # context length (previous chars)
+EMB = 12         # embedding size per char
+HID = 96         # hidden units
 N_WORDS = 30000  # vocabulary size taken from frequency list
-EPOCHS = 12
+EPOCHS = 6
 BATCH = 256
-LR = 0.01
+LR = 0.003
 
 ALPHA = "abcdefghijklmnopqrstuvwxyz"
 END = 26          # index of END token
@@ -129,12 +129,11 @@ for pre in ["th", "qu", "ing", "ze"]:
     print(pre, "->", [(ALPHA[i] if i < 26 else "END", round(float(p[i]), 2)) for i in top])
 
 # ----- export -----
-SCALE = 50  # int8-style quantization: weight = int / SCALE, decoded in index.html
-def r(a):
-    return np.round(a * SCALE).astype(int).ravel().tolist()
+def r(a, nd=4):
+    return np.round(a, nd).astype(float).ravel().tolist()
 
 out = {
-    "K": K, "EMB": EMB, "HID": HID, "V": V, "SCALE": SCALE,
+    "K": K, "EMB": EMB, "HID": HID, "V": V,
     "alpha": ALPHA, "END": END, "BOS": BOS,
     "E": r(P["E"]), "W1": r(P["W1"]), "b1": r(P["b1"]),
     "W2": r(P["W2"]), "b2": r(P["b2"]),
