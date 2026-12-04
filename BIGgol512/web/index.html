@@ -28,6 +28,8 @@
   #sheetBody > * { flex-shrink:0; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .col { display:flex; flex-direction:column; gap:6px; min-width:0; }
+  label.hint { display:flex; align-items:center; gap:10px; color:#c3cfdb; font-size:14px; }
+  label.hint input[type=range] { flex:1; }
   .lbl { font-weight:600; font-size:14px; margin-top:4px; }
   .big { font-size:22px; font-weight:700; }
   .digits { display:grid; grid-template-columns:repeat(9,1fr); gap:6px; }
@@ -57,6 +59,7 @@
   <button id="clear">Clear</button>
   <button id="speedBtn">1×</button>
   <button id="brushBtn">Brush 6</button>
+  <button id="smearBtn">Binary</button>
 </div>
 
 <div id="sheet">
@@ -88,6 +91,11 @@
       <button data-p="maze">Maze</button>
       <button data-p="coral">Coral</button>
     </div>
+
+    <div class="lbl">Smear</div>
+    <div class="hint">Binary (default): cells switch on or off. Smear: a cell on the rule's "on" side brightens, otherwise it fades.</div>
+    <label class="hint">Brighten <input id="gain" type="range" min="0.05" max="1" step="0.05" value="0.35"> <span id="gainV">0.35</span></label>
+    <label class="hint">Fade <input id="fade" type="range" min="0.01" max="0.5" step="0.01" value="0.08"> <span id="fadeV">0.08</span></label>
 
     <details id="adv">
       <summary>Advanced: all 512 patterns, hex, B/S text</summary>
@@ -134,6 +142,8 @@ precision highp float;
 uniform highp sampler2D uState;
 uniform highp sampler2D uRule;
 uniform ivec2 uSize;
+uniform float uGain;   // how fast an "on" cell brightens (1 = instant, binary mode)
+uniform float uFade;   // how fast an "off" cell darkens (1 = instant, binary mode)
 out vec4 o;
 void main(){
   ivec2 p = ivec2(gl_FragCoord.xy);
@@ -141,13 +151,18 @@ void main(){
   for (int dy = -1; dy <= 1; dy++) {
     for (int dx = -1; dx <= 1; dx++) {
       int bit = (dy + 1) * 3 + (dx + 1);
-      ivec2 q = ivec2((p.x + dx + uSize.x) % uSize.x, (p.y + dy + uSize.y) % uSize.y);
-      if (texelFetch(uState, q, 0).r > 0.5) idx |= 1 << bit;
+      ivec2 q = p + ivec2(dx, dy);
+      // no wrap-around: outside the grid counts as dead
+      if (q.x >= 0 && q.y >= 0 && q.x < uSize.x && q.y < uSize.y) {
+        if (texelFetch(uState, q, 0).r > 0.5) idx |= 1 << bit;
+      }
     }
   }
   // rule bytes are 0 or 1, which read back as 0.0 or 1/255 from a normalised texture
-  float v = texelFetch(uRule, ivec2(idx, 0), 0).r > 0.0 ? 1.0 : 0.0;
-  o = vec4(v, 0.0, 0.0, 1.0);
+  bool on = texelFetch(uRule, ivec2(idx, 0), 0).r > 0.0;
+  float v = texelFetch(uState, p, 0).r;
+  float nv = on ? v + uGain * (1.0 - v) : v * (1.0 - uFade);
+  o = vec4(clamp(nv, 0.0, 1.0), 0.0, 0.0, 1.0);
 }`;
 
 const FS_PAINT = `#version 300 es
@@ -223,10 +238,13 @@ try {
 }
 
 // ---------- textures / framebuffers ----------
+// Smear needs fractional values: prefer half-float targets, fall back to 8-bit
+const extFloat = gl.getExtension("EXT_color_buffer_float");
+const STATE_FMT = extFloat ? [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT] : [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE];
 function makeStateTex() {
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, STATE_FMT[0], N, N, 0, STATE_FMT[1], STATE_FMT[2], null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -268,12 +286,17 @@ function pass(prog, setup) {
 }
 
 let generation = 0;
+// binary life: gain 1, fade 1. smear: gentler values chosen with the sliders
+let smear = false;
+let smearGain = 0.35, smearFade = 0.08;
 function stepOnce() {
   pass(progStep, () => {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, ruleTex);
     gl.uniform1i(progStep.u.uRule, 1);
     gl.uniform2i(progStep.u.uSize, N, N);
+    gl.uniform1f(progStep.u.uGain, smear ? smearGain : 1.0);
+    gl.uniform1f(progStep.u.uFade, smear ? smearFade : 1.0);
   });
   generation++;
 }
@@ -517,6 +540,15 @@ document.getElementById("speedBtn").onclick = e => {
   speedIdx = (speedIdx + 1) % speeds.length;
   e.target.textContent = speeds[speedIdx] + "×";
 };
+const smearBtn = document.getElementById("smearBtn");
+smearBtn.onclick = () => {
+  smear = !smear;
+  smearBtn.textContent = smear ? "Smear" : "Binary";
+  smearBtn.classList.toggle("on", smear);
+};
+const gainEl = document.getElementById("gain"), fadeEl = document.getElementById("fade");
+gainEl.oninput = () => { smearGain = Number(gainEl.value); document.getElementById("gainV").textContent = smearGain.toFixed(2); };
+fadeEl.oninput = () => { smearFade = Number(fadeEl.value); document.getElementById("fadeV").textContent = smearFade.toFixed(2); };
 const brushSizes = [3, 6, 12, 20];
 let brushIdx = 1;
 document.getElementById("brushBtn").onclick = e => {
