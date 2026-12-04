@@ -27,6 +27,12 @@
   #sheetBody { overflow-y:auto; -webkit-overflow-scrolling:touch; padding:10px 12px 28px; display:flex; flex-direction:column; gap:10px; }
   #sheetBody > * { flex-shrink:0; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .col { display:flex; flex-direction:column; gap:6px; min-width:0; }
+  .lbl { font-weight:600; font-size:14px; margin-top:4px; }
+  .big { font-size:22px; font-weight:700; }
+  .digits { display:grid; grid-template-columns:repeat(9,1fr); gap:6px; }
+  .digits button { min-height:48px; padding:0; font-size:18px; font-weight:600; }
+  #adv summary { cursor:pointer; padding:10px 0; color:#9fb3c8; }
   .scroll-row { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
   .scroll-row button { flex:0 0 auto; }
   #prevWrap { display:flex; gap:10px; align-items:center; }
@@ -61,14 +67,19 @@
   <div id="sheetBody">
     <div id="prevWrap">
       <canvas id="preview" width="264" height="264"></canvas>
-      <div style="display:flex; flex-direction:column; gap:8px; flex:1; min-width:0;">
-        <div class="hint">Live preview. Tap a tile to flip it.</div>
-        <div class="row">
-          <input id="bs" type="text" placeholder="B3/S23" autocomplete="off" autocapitalize="characters">
-        </div>
-        <div class="row"><button id="applyBS">Apply B/S</button></div>
+      <div class="col">
+        <div class="hint">Live preview</div>
+        <div id="ruleName" class="big">Life</div>
+        <div class="hint" id="ruleStr">B3/S23</div>
       </div>
     </div>
+
+    <div class="lbl">Born when a dead cell has… <span class="hint">(live neighbours)</span></div>
+    <div id="bGrid" class="digits"></div>
+    <div class="lbl">Survives when a live cell has…</div>
+    <div id="sGrid" class="digits"></div>
+
+    <div class="lbl">Presets</div>
     <div class="scroll-row">
       <button data-p="life">Life</button>
       <button data-p="highlife">HighLife</button>
@@ -77,16 +88,26 @@
       <button data-p="maze">Maze</button>
       <button data-p="coral">Coral</button>
     </div>
-    <div class="row">
-      <input id="hex" type="text" placeholder="512-bit rule as 128 hex digits" autocomplete="off">
-    </div>
-    <div class="row">
-      <button id="applyHex">Load hex</button>
-      <button id="copyHex">Copy hex</button>
-    </div>
-    <div id="tip"></div>
-    <canvas id="rules"></canvas>
-    <div class="hint">Each tile is one neighbourhood: 3×3 cells, centre ringed. Green = alive next step. Rows group patterns by live neighbours (0–8).</div>
+
+    <details id="adv">
+      <summary>Advanced: all 512 patterns, hex, B/S text</summary>
+      <div class="col" style="margin-top:10px;">
+        <div class="row">
+          <input id="bs" type="text" placeholder="B3/S23" autocomplete="off" autocapitalize="characters">
+          <button id="applyBS">Apply</button>
+        </div>
+        <div class="row">
+          <input id="hex" type="text" placeholder="512-bit rule as 128 hex digits" autocomplete="off">
+        </div>
+        <div class="row">
+          <button id="applyHex">Load hex</button>
+          <button id="copyHex">Copy hex</button>
+        </div>
+        <div id="tip"></div>
+        <canvas id="rules"></canvas>
+        <div class="hint">Each tile is one neighbourhood: 3×3 cells, centre ringed. Green = alive next step. Tap to flip.</div>
+      </div>
+    </details>
   </div>
 </div>
 
@@ -451,15 +472,36 @@ function afterRuleChange() {
   uploadRule();
   drawTiles();
   const bsEl = document.getElementById("bs"), hexEl = document.getElementById("hex");
-  bsEl.value = isBS() ? bsString() : "custom rule";
+  const plain = isBS();
+  if (plain) {
+    // table is Life-like: keep the digit grids in step with it
+    birthSet.length = 0; surviveSet.length = 0;   // in place: the button handlers hold these arrays
+    for (let n = 0; n <= 8; n++) {
+      if (rule[nIdx(n, 0)]) birthSet.push(n);
+      if (rule[nIdx(n, 1)]) surviveSet.push(n);
+    }
+  }
+  syncDigitGrids();
+  const s = plain ? bsString() : "custom (edited in Advanced)";
+  bsEl.value = plain ? s : "custom rule";
   hexEl.value = ruleToHex();
   bsEl.classList.remove("bad");
   hexEl.classList.remove("bad");
+  document.getElementById("ruleStr").textContent = s;
+  document.getElementById("ruleName").textContent = plain ? (presetMatch() || "Custom B/S") : "Custom";
+}
+function presetMatch() {
+  const s = JSON.stringify([[...birthSet].sort(), [...surviveSet].sort()]);
+  for (const k of Object.keys(PRESETS)) {
+    if (JSON.stringify([[...PRESETS[k][0]].sort(), [...PRESETS[k][1]].sort()]) === s) return PRESET_NAMES[k];
+  }
+  return null;
 }
 
 // ---------- sheet and controls ----------
 const sheet = document.getElementById("sheet");
 document.getElementById("rulesBtn").onclick = () => { sheet.classList.add("open"); layoutTiles(); drawTiles(); };
+document.getElementById("adv").addEventListener("toggle", e => { if (e.target.open) { layoutTiles(); drawTiles(); } });
 document.getElementById("closeSheet").onclick = () => sheet.classList.remove("open");
 
 let running = true;
@@ -482,17 +524,51 @@ document.getElementById("brushBtn").onclick = e => {
   e.target.textContent = "Brush " + brushSizes[brushIdx];
 };
 
+// B / S digit grids: the main way to set a Life-like rule
+let birthSet = [3], surviveSet = [2, 3];
+function buildDigitGrid(id, set) {
+  const el = document.getElementById(id);
+  el.innerHTML = "";
+  for (let n = 0; n <= 8; n++) {
+    const b = document.createElement("button");
+    b.textContent = n;
+    b.dataset.n = n;
+    b.onclick = () => {
+      const i = set.indexOf(n);
+      if (i >= 0) set.splice(i, 1); else set.push(n);
+      applySets();
+    };
+    el.appendChild(b);
+  }
+}
+function syncDigitGrids() {
+  for (const [id, set] of [["bGrid", birthSet], ["sGrid", surviveSet]]) {
+    document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle("on", set.includes(Number(b.dataset.n))));
+  }
+}
+function applySets() {
+  fromBS(birthSet, surviveSet);
+  afterRuleChange();
+}
+buildDigitGrid("bGrid", birthSet);
+buildDigitGrid("sGrid", surviveSet);
+
+const PRESET_NAMES = { life: "Life", highlife: "HighLife", seeds: "Seeds", daynight: "Day & Night", maze: "Maze", coral: "Coral" };
+let presetName = "Life";
 document.getElementById("applyBS").onclick = () => {
   const el = document.getElementById("bs");
   const parsed = parseBS(el.value);
   if (!parsed) { el.classList.add("bad"); return; }
-  fromBS(parsed[0], parsed[1]);
-  afterRuleChange();
+  birthSet.splice(0, birthSet.length, ...parsed[0]);
+  surviveSet.splice(0, surviveSet.length, ...parsed[1]);
+  applySets();
 };
 document.querySelectorAll("button[data-p]").forEach(b => b.onclick = () => {
   const [birth, survive] = PRESETS[b.dataset.p];
-  fromBS(birth, survive);
-  afterRuleChange();
+  birthSet.splice(0, birthSet.length, ...birth);
+  surviveSet.splice(0, surviveSet.length, ...survive);
+  presetName = PRESET_NAMES[b.dataset.p];
+  applySets();
 });
 document.getElementById("applyHex").onclick = () => {
   const el = document.getElementById("hex");
