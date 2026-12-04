@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Big-Gol 512 (WebGL2)</title>
+<style>
+  body { margin:0; background:#0b0f14; color:#d8dee9; font:13px/1.4 system-ui, sans-serif; }
+  header { padding:10px 14px; border-bottom:1px solid #1d2630; display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  #sim { display:block; width:512px; height:512px; image-rendering:pixelated; background:#000; border:1px solid #1d2630; }
+  main { display:flex; gap:16px; padding:14px; flex-wrap:wrap; align-items:flex-start; }
+  .panel { display:flex; flex-direction:column; gap:8px; min-width:260px; }
+  button, input { font:inherit; color:inherit; background:#141b23; border:1px solid #2a3642; border-radius:4px; padding:4px 9px; }
+  button { cursor:pointer; }
+  button:hover { border-color:#4c6a80; }
+  button.on { background:#1f4d33; border-color:#3f9d66; }
+  input[type=text] { width:100%; box-sizing:border-box; }
+  input.bad { border-color:#c0504d; color:#ffb4b0; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .hint { color:#7f8c99; font-size:12px; }
+  #rules { display:block; cursor:pointer; background:#0b0f14; border:1px solid #1d2630; max-width:100%; }
+  #tip { color:#9fb3c8; min-height:1.4em; }
+  #err { color:#ffb4b0; }
+  label { display:flex; gap:6px; align-items:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Big-Gol 512</h1>
+  <span class="hint">512-entry neighbourhood rule, WebGL2 shaders</span>
+  <span id="gen" class="hint"></span>
+  <span id="err"></span>
+</header>
+
+<main>
+  <div class="panel">
+    <canvas id="sim" width="512" height="512"></canvas>
+    <div class="row">
+      <button id="run">Pause</button>
+      <button id="step">Step</button>
+      <button id="rand">Random</button>
+      <button id="clear">Clear</button>
+    </div>
+    <label>Speed <input id="speed" type="range" min="1" max="8" value="2"></label>
+    <label>Brush <input id="brush" type="range" min="2" max="30" value="6"></label>
+    <div class="hint">Left drag: draw alive. Right drag: erase.</div>
+  </div>
+
+  <div class="panel" style="flex:1; min-width:320px;">
+    <div class="row">
+      <input id="bs" type="text" placeholder="B3/S23" style="max-width:180px">
+      <button id="applyBS">Apply B/S</button>
+    </div>
+    <div class="row">
+      <button data-p="life">Life</button>
+      <button data-p="highlife">HighLife</button>
+      <button data-p="seeds">Seeds</button>
+      <button data-p="daynight">Day &amp; Night</button>
+      <button data-p="maze">Maze</button>
+      <button data-p="coral">Coral</button>
+    </div>
+    <div class="row">
+      <input id="hex" type="text" placeholder="512-bit rule as 128 hex digits">
+      <button id="applyHex">Load</button>
+      <button id="copyHex">Copy</button>
+    </div>
+    <div class="hint">Each tile is one neighbourhood: 3×3 cells, centre ringed. Click to flip the outcome: green = alive next step. Rows are grouped by live neighbours (0–8).</div>
+    <div id="tip"></div>
+    <canvas id="rules"></canvas>
+  </div>
+</main>
+
+<script>
+const N = 512;
+const simCanvas = document.getElementById("sim");
+const gl = simCanvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: false });
+const errEl = document.getElementById("err");
+if (!gl) {
+  errEl.textContent = "WebGL2 is not available in this browser.";
+  throw new Error("no webgl2");
+}
+
+// ---------- shaders ----------
+const VS = `#version 300 es
+void main(){
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+// One generation. The 3x3 neighbourhood is packed into a 9-bit index, bit 4 is the centre,
+// the same bit order as the Processing sketch (top row first). The rule is a 512x1 texture.
+const FS_STEP = `#version 300 es
+precision highp float;
+uniform highp sampler2D uState;
+uniform highp sampler2D uRule;
+uniform ivec2 uSize;
+out vec4 o;
+void main(){
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  int idx = 0;
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      int bit = (dy + 1) * 3 + (dx + 1);
+      ivec2 q = ivec2((p.x + dx + uSize.x) % uSize.x, (p.y + dy + uSize.y) % uSize.y);
+      if (texelFetch(uState, q, 0).r > 0.5) idx |= 1 << bit;
+    }
+  }
+  // rule bytes are 0 or 1, which read back as 0.0 or 1/255 from a normalised texture
+  float v = texelFetch(uRule, ivec2(idx, 0), 0).r > 0.0 ? 1.0 : 0.0;
+  o = vec4(v, 0.0, 0.0, 1.0);
+}`;
+
+// Paint / random / clear, one texture pass
+const FS_PAINT = `#version 300 es
+precision highp float;
+uniform highp sampler2D uState;
+uniform int uMode;        // 0 keep, 1 brush, 2 random, 3 clear
+uniform vec2 uCenter;
+uniform float uRadius;
+uniform float uValue;
+uniform float uSeed;
+out vec4 o;
+void main(){
+  float v = texelFetch(uState, ivec2(gl_FragCoord.xy), 0).r;
+  if (uMode == 1) {
+    if (distance(gl_FragCoord.xy, uCenter) <= uRadius) v = uValue;
+  } else if (uMode == 2) {
+    uint h = uint(gl_FragCoord.x) * 1973u + uint(gl_FragCoord.y) * 9277u + uint(uSeed) * 26699u;
+    h = (h ^ (h >> 15)) * 2246822519u;
+    h = h ^ (h >> 13);
+    h *= 3266489917u;
+    h ^= h >> 16;
+    v = float(h & 0xffffu) / 65535.0 < 0.35 ? 1.0 : 0.0;
+  } else if (uMode == 3) {
+    v = 0.0;
+  }
+  o = vec4(v, 0.0, 0.0, 1.0);
+}`;
+
+const FS_SHOW = `#version 300 es
+precision highp float;
+uniform highp sampler2D uState;
+uniform vec2 uRes;
+out vec4 o;
+void main(){
+  float a = texture(uState, gl_FragCoord.xy / uRes).r;
+  o = vec4(mix(vec3(0.02, 0.03, 0.04), vec3(0.62, 1.0, 0.71), a), 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function program(fsSrc) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) u[gl.getActiveUniform(p, i).name] = gl.getUniformLocation(p, gl.getActiveUniform(p, i).name);
+  return { p, u };
+}
+
+let progStep, progPaint, progShow;
+try {
+  progStep = program(FS_STEP);
+  progPaint = program(FS_PAINT);
+  progShow = program(FS_SHOW);
+} catch (e) {
+  errEl.textContent = "Shader error: " + e.message;
+  throw e;
+}
+
+// ---------- textures / framebuffers ----------
+function makeStateTex() {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  return { tex: t, fb };
+}
+const states = [makeStateTex(), makeStateTex()];
+let cur = 0;
+
+const rule = new Uint8Array(512);            // the rule table, one byte per neighbourhood
+const ruleTex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, ruleTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 512, 1, 0, gl.RED, gl.UNSIGNED_BYTE, rule);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+function uploadRule() {
+  gl.bindTexture(gl.TEXTURE_2D, ruleTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 512, 1, gl.RED, gl.UNSIGNED_BYTE, rule);
+}
+
+const vao = gl.createVertexArray();
+gl.bindVertexArray(vao);
+
+function pass(prog, setup) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, states[1 - cur].fb);
+  gl.viewport(0, 0, N, N);
+  gl.useProgram(prog.p);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, states[cur].tex);
+  gl.uniform1i(prog.u.uState, 0);
+  setup && setup();
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  cur = 1 - cur;
+}
+
+function stepOnce() {
+  pass(progStep, () => {
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, ruleTex);
+    gl.uniform1i(progStep.u.uRule, 1);
+    gl.uniform2i(progStep.u.uSize, N, N);
+  });
+  generation++;
+}
+
+function paint(mode, cx, cy, radius, value, seed) {
+  pass(progPaint, () => {
+    gl.uniform1i(progPaint.u.uMode, mode);
+    gl.uniform2f(progPaint.u.uCenter, cx, cy);
+    gl.uniform1f(progPaint.u.uRadius, radius);
+    gl.uniform1f(progPaint.u.uValue, value);
+    gl.uniform1f(progPaint.u.uSeed, seed);
+  });
+}
+
+function show() {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, simCanvas.width, simCanvas.height);
+  gl.useProgram(progShow.p);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, states[cur].tex);
+  gl.uniform1i(progShow.u.uState, 0);
+  gl.uniform2f(progShow.u.uRes, simCanvas.width, simCanvas.height);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ---------- rules ----------
+function popcount(x) { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; }
+function neighbours(i) { return popcount(i) - ((i >> 4) & 1); }   // live neighbours in the 3x3 block minus centre
+
+function fromBS(birth, survive) {
+  // B/S: birth on the listed neighbour counts, survive on the listed counts
+  for (let i = 0; i < 512; i++) {
+    const c = (i >> 4) & 1, n = neighbours(i);
+    rule[i] = c ? (survive.includes(n) ? 1 : 0) : (birth.includes(n) ? 1 : 0);
+  }
+}
+const PRESETS = {
+  life:     [[3], [2, 3]],
+  highlife: [[3, 6], [2, 3]],
+  seeds:    [[2], []],
+  daynight: [[3, 6, 7, 8], [3, 4, 6, 7, 8]],
+  maze:     [[3], [1, 2, 3, 4, 5]],
+  coral:    [[3], [4, 5, 6, 7, 8]],
+};
+
+function ruleToHex() {
+  let s = "";
+  for (let k = 0; k < 128; k++) {
+    const v = rule[4 * k] | (rule[4 * k + 1] << 1) | (rule[4 * k + 2] << 2) | (rule[4 * k + 3] << 3);
+    s += v.toString(16);
+  }
+  return s;
+}
+function hexToRule(s) {
+  s = s.trim().toLowerCase();
+  if (!/^[0-9a-f]{128}$/.test(s)) return false;
+  for (let k = 0; k < 128; k++) {
+    const v = parseInt(s[k], 16);
+    for (let j = 0; j < 4; j++) rule[4 * k + j] = (v >> j) & 1;
+  }
+  return true;
+}
+function parseBS(src) {
+  const m = /^\s*B([0-8]*)\s*\/\s*S([0-8]*)\s*$/i.exec(src);
+  if (!m) return null;
+  return [[...m[1]].map(Number), [...m[2]].map(Number)];
+}
+function bsString() {
+  // only meaningful when the table is a plain B/S rule (centre-independent)
+  const birth = [], survive = [];
+  for (let n = 0; n <= 8; n++) {
+    const d = rule[nIdx(n, 0)], a = rule[nIdx(n, 1)];
+    if (d) birth.push(n);
+    if (a) survive.push(n);
+  }
+  return `B${birth.join("")}/S${survive.join("")}`;
+}
+function nIdx(n, centre) {
+  // any index with n live neighbours and the given centre (the lowest one)
+  for (let i = 0; i < 512; i++) if (((i >> 4) & 1) === centre && neighbours(i) === n) return i;
+  return 0;
+}
+function isBS() {
+  for (let i = 0; i < 512; i++) {
+    const c = (i >> 4) & 1, n = neighbours(i);
+    const ref = rule[nIdx(n, c)];
+    if (rule[i] !== ref) return false;
+  }
+  return true;
+}
+
+// ---------- rule editor canvas ----------
+const rulesCanvas = document.getElementById("rules");
+const rctx = rulesCanvas.getContext("2d");
+const TILE = 34, GAP = 6, COLS = 24, LABEL = 38, PAD = 10;
+const tiles = [];   // { i, x, y, w, h }
+function layoutTiles() {
+  tiles.length = 0;
+  let y = PAD;
+  const rows = [];
+  for (let n = 0; n <= 8; n++) {
+    const idx = [];
+    for (let i = 0; i < 512; i++) if (neighbours(i) === n) idx.push(i);
+    rows.push({ n, idx });
+  }
+  let maxRowW = 0;
+  for (const r of rows) {
+    r.y = y;
+    let x = LABEL + PAD;
+    let col = 0, line = 0;
+    for (const i of r.idx) {
+      tiles.push({ i, x: x + col * (TILE + GAP), y: y + line * (TILE + GAP), w: TILE, h: TILE });
+      col++;
+      if (col === COLS) { col = 0; line++; }
+    }
+    const lines = Math.ceil(r.idx.length / COLS);
+    y += lines * (TILE + GAP) + 8;
+    maxRowW = Math.max(maxRowW, LABEL + PAD + Math.min(COLS, r.idx.length) * (TILE + GAP));
+    r.lines = lines;
+  }
+  rulesCanvas.width = maxRowW + PAD;
+  rulesCanvas.height = y + PAD;
+  rulesCanvas.dataset.rows = JSON.stringify(rows.map(r => ({ n: r.n, y: r.y, lines: r.lines })));
+}
+function drawTiles(hover) {
+  const dpr = 1;
+  rctx.fillStyle = "#0b0f14";
+  rctx.fillRect(0, 0, rulesCanvas.width, rulesCanvas.height);
+  rctx.font = "12px system-ui, sans-serif";
+  const rows = JSON.parse(rulesCanvas.dataset.rows);
+  for (const r of rows) {
+    rctx.fillStyle = "#7f8c99";
+    rctx.fillText(`n=${r.n}`, PAD, r.y + TILE / 2 + 4);
+  }
+  for (const t of tiles) {
+    const i = t.i;
+    rctx.fillStyle = rule[i] ? "#1f4d33" : "#161d25";
+    rctx.fillRect(t.x, t.y, t.w, t.h);
+    if (hover === i) { rctx.strokeStyle = "#e6edf3"; rctx.lineWidth = 2; rctx.strokeRect(t.x + 1, t.y + 1, t.w - 2, t.h - 2); }
+    const cell = (t.w - 8) / 3;
+    for (let k = 0; k < 9; k++) {
+      const cx = t.x + 4 + (k % 3) * cell, cy = t.y + 4 + Math.floor(k / 3) * cell;
+      rctx.fillStyle = (i >> k) & 1 ? "#e6edf3" : "#2a3642";
+      rctx.fillRect(cx + 1, cy + 1, cell - 2, cell - 2);
+    }
+    // ring the centre cell, so you can tell centre-alive from centre-dead tiles
+    const ccx = t.x + 4 + cell, ccy = t.y + 4 + cell;
+    rctx.strokeStyle = (i >> 4) & 1 ? "#9fb3c8" : "#50606e";
+    rctx.lineWidth = 1;
+    rctx.strokeRect(ccx + 1.5, ccy + 1.5, cell - 3, cell - 3);
+  }
+}
+function tileAt(mx, my) {
+  for (const t of tiles) if (mx >= t.x && mx < t.x + t.w && my >= t.y && my < t.y + t.h) return t;
+  return null;
+}
+function describe(i) {
+  const c = (i >> 4) & 1 ? "alive" : "dead";
+  return `centre ${c}, ${neighbours(i)} live neighbours → ${rule[i] ? "ALIVE" : "dead"} next step`;
+}
+
+let hoverIdx = null;
+rulesCanvas.addEventListener("mousemove", e => {
+  const r = rulesCanvas.getBoundingClientRect();
+  const t = tileAt((e.clientX - r.left) * rulesCanvas.width / r.width, (e.clientY - r.top) * rulesCanvas.height / r.height);
+  hoverIdx = t ? t.i : null;
+  document.getElementById("tip").textContent = t ? `#${t.i}: ${describe(t.i)}` : "";
+  drawTiles(hoverIdx);
+});
+rulesCanvas.addEventListener("mouseleave", () => { hoverIdx = null; drawTiles(null); document.getElementById("tip").textContent = ""; });
+rulesCanvas.addEventListener("click", e => {
+  const r = rulesCanvas.getBoundingClientRect();
+  const t = tileAt((e.clientX - r.left) * rulesCanvas.width / r.width, (e.clientY - r.top) * rulesCanvas.height / r.height);
+  if (!t) return;
+  rule[t.i] ^= 1;
+  afterRuleChange();
+});
+
+function afterRuleChange() {
+  uploadRule();
+  drawTiles(hoverIdx);
+  const bs = isBS();
+  document.getElementById("bs").value = bs ? bsString() : "(custom 512-rule)";
+  document.getElementById("hex").value = ruleToHex();
+  document.getElementById("bs").classList.remove("bad");
+  document.getElementById("hex").classList.remove("bad");
+  document.getElementById("tip").textContent = "";
+}
+
+// ---------- UI wiring ----------
+let running = true;
+let generation = 0;
+const runBtn = document.getElementById("run");
+runBtn.onclick = () => { running = !running; runBtn.textContent = running ? "Pause" : "Run"; };
+document.getElementById("step").onclick = () => { running = false; runBtn.textContent = "Run"; stepOnce(); };
+document.getElementById("rand").onclick = () => paint(2, 0, 0, 0, 0, Math.random() * 1000);
+document.getElementById("clear").onclick = () => paint(3, 0, 0, 0, 0, 0);
+
+document.getElementById("applyBS").onclick = () => {
+  const parsed = parseBS(document.getElementById("bs").value);
+  const bsEl = document.getElementById("bs");
+  if (!parsed) { bsEl.classList.add("bad"); return; }
+  fromBS(parsed[0], parsed[1]);
+  afterRuleChange();
+};
+document.querySelectorAll("button[data-p]").forEach(b => b.onclick = () => {
+  const [birth, survive] = PRESETS[b.dataset.p];
+  fromBS(birth, survive);
+  afterRuleChange();
+});
+document.getElementById("applyHex").onclick = () => {
+  const el = document.getElementById("hex");
+  if (!hexToRule(el.value)) { el.classList.add("bad"); return; }
+  afterRuleChange();
+};
+document.getElementById("copyHex").onclick = () => {
+  const s = ruleToHex();
+  document.getElementById("hex").value = s;
+  navigator.clipboard && navigator.clipboard.writeText(s).catch(() => {});
+};
+const brushEl = document.getElementById("brush");
+const speedEl = document.getElementById("speed");
+
+// mouse painting on the simulation canvas
+let drawing = null;   // 1 = alive, 0 = erase
+function simCoords(e) {
+  const r = simCanvas.getBoundingClientRect();
+  return [(e.clientX - r.left) * N / r.width, N - (e.clientY - r.top) * N / r.height];
+}
+simCanvas.addEventListener("contextmenu", e => e.preventDefault());
+simCanvas.addEventListener("pointerdown", e => {
+  drawing = e.button === 2 ? 0 : 1;
+  const [x, y] = simCoords(e);
+  paint(1, x, y, Number(brushEl.value), drawing, 0);
+  simCanvas.setPointerCapture(e.pointerId);
+});
+simCanvas.addEventListener("pointermove", e => {
+  if (drawing === null) return;
+  const [x, y] = simCoords(e);
+  paint(1, x, y, Number(brushEl.value), drawing, 0);
+});
+window.addEventListener("pointerup", () => { drawing = null; });
+
+// ---------- main loop ----------
+function frame() {
+  if (running) for (let i = 0; i < Number(speedEl.value); i++) stepOnce();
+  show();
+  document.getElementById("gen").textContent = `generation ${generation}`;
+  requestAnimationFrame(frame);
+}
+
+// ---------- start ----------
+fromBS(...PRESETS.life);
+layoutTiles();
+afterRuleChange();
+drawTiles(null);
+paint(2, 0, 0, 0, 0, 7);   // random starting field
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
