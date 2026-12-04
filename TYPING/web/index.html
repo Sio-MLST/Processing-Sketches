@@ -5,64 +5,70 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TYPING (T9 web)</title>
 <style>
-  body { margin:0; background:#000; color:#0f0; font-family: monospace; display:flex; flex-direction:column; align-items:center; min-height:100vh; }
-  #out { width:360px; height:60px; overflow:hidden; margin-top:16px; font-size:22px; word-wrap:break-word; border-bottom:1px solid #0f0; padding-bottom:6px; }
-  #cands { width:360px; height:150px; overflow-y:auto; margin-top:8px; font-size:18px; line-height:1.6; }
-  #cands span { display:inline-block; margin:2px 6px 2px 0; padding:2px 6px; cursor:pointer; border:1px solid transparent; }
-  #cands span:hover, #cands span.sel { border-color:#0f0; background:#031; }
-  #pad { display:grid; grid-template-columns:repeat(3,120px); gap:0; margin-top:16px; }
-  button { width:120px; height:120px; background:#e6e6e6; color:#000; border:0; font:18px monospace; cursor:pointer; }
+  body { margin:0; background:#222; color:#000; font-family: monospace; display:flex; justify-content:center; align-items:flex-start; min-height:100vh; }
+  #phone { margin-top:24px; width:380px; padding:24px 24px 28px; background:#8a9a7b; border-radius:24px; box-shadow:0 0 0 6px #111 inset; }
+  #screen { background:#9fb28f; border:4px solid #333; border-radius:6px; padding:8px; }
+  #out { height:60px; overflow:hidden; font-size:22px; word-wrap:break-word; border-bottom:1px solid #333; padding-bottom:6px; }
+  #cands { height:110px; overflow-y:auto; margin-top:6px; font-size:17px; line-height:1.5; }
+  #cands span { display:inline-block; margin:1px 6px 1px 0; padding:0 4px; cursor:pointer; border:1px solid transparent; }
+  #cands span:hover, #cands span.sel { border-color:#000; background:#7f9572; }
+  #status { margin-top:4px; font-size:12px; color:#333; height:16px; }
+  #pad { display:grid; grid-template-columns:repeat(3,96px); gap:12px 14px; justify-content:center; margin-top:22px; }
+  button { width:96px; height:72px; background:#d8d8d0; color:#111; border:2px solid #333; border-radius:36px; font:14px monospace; cursor:pointer; padding:0; }
   button:active { background:#999; }
-  button .d { display:block; font-size:36px; font-weight:bold; }
-  #bar { margin-top:10px; }
-  #bar button { width:auto; height:40px; padding:0 12px; font-size:14px; }
-  #status { margin-top:8px; font-size:12px; color:#080; }
+  button .d { display:block; font-size:26px; font-weight:bold; line-height:1; }
+  button .l { display:block; font-size:12px; line-height:1.2; }
 </style>
 </head>
 <body>
-<div id="out"></div>
-<div id="cands"></div>
-<div id="pad"></div>
-<div id="bar">
-  <button onclick="backspace()">back</button>
-  <button onclick="addChar(' ')">space</button>
-  <button onclick="clearAll()">clear</button>
+<div id="phone">
+  <div id="screen">
+    <div id="out"></div>
+    <div id="cands"></div>
+    <div id="status">loading…</div>
+  </div>
+  <div id="pad"></div>
 </div>
-<div id="status">loading…</div>
 
 <script>
-const KEYS = { 1:"abc",2:"def",3:"ghi",4:"jkl",5:"mno",6:"pqrs",7:"tuv",8:"wxyz" };
-const DIGIT = {};
-for (const d in KEYS) for (const c of KEYS[d]) DIGIT[c] = d;
+// Nokia 3310 layout: 1 . , | 2 abc | 3 def / 4 ghi | 5 jkl | 6 mno / 7 pqrs | 8 tuv | 9 wxyz / * clear | 0 space | # back
+const KEYS = { 2:"abc", 3:"def", 4:"ghi", 5:"jkl", 6:"mno", 7:"pqrs", 8:"tuv", 9:"wxyz" };
 
 let words = [];        // [{w, n}] in dictionary order (most common first)
-let typed = "";        // digits pressed so far, e.g. "43556"
+let typed = "";        // digits pressed so far, e.g. "2253"
 let text = "";         // committed text
-let cands = [];        // current candidate list
-let sel = 0;
+let cands = [];
 
 const pad = document.getElementById("pad");
 const outEl = document.getElementById("out");
 const candEl = document.getElementById("cands");
 const statusEl = document.getElementById("status");
 
-// Build keypad: 1..8 then a blank cell (clear digits) at position 0 like the sketch
-const order = [1,2,3,4,5,6,7,8];
-order.forEach(d => {
+// Keypad, 3310 order
+const layout = [
+  { d:"1", l:".,?",  act:() => addChar(".") },
+  { d:"2", l:"abc",  act:() => pressDigit("2") },
+  { d:"3", l:"def",  act:() => pressDigit("3") },
+  { d:"4", l:"ghi",  act:() => pressDigit("4") },
+  { d:"5", l:"jkl",  act:() => pressDigit("5") },
+  { d:"6", l:"mno",  act:() => pressDigit("6") },
+  { d:"7", l:"pqrs", act:() => pressDigit("7") },
+  { d:"8", l:"tuv",  act:() => pressDigit("8") },
+  { d:"9", l:"wxyz", act:() => pressDigit("9") },
+  { d:"*", l:"clear",act:() => clearAll() },
+  { d:"0", l:"space",act:() => addChar(" ") },
+  { d:"#", l:"back", act:() => backspace() },
+];
+layout.forEach(k => {
   const b = document.createElement("button");
-  b.innerHTML = `<span class="d">${d}</span>${KEYS[d]}`;
-  b.onclick = () => pressDigit(String(d));
+  b.innerHTML = `<span class="d">${k.d}</span><span class="l">${k.l}</span>`;
+  b.onclick = k.act;
   pad.appendChild(b);
 });
-const blank = document.createElement("button");
-blank.innerHTML = `<span class="d">0</span>new`;
-blank.onclick = () => { typed = ""; refresh(); };
-pad.appendChild(blank);
 
 function refresh() {
-  // Candidates = words whose T9 code starts with the typed digits (first 12 shown)
+  // Candidates = words whose T9 code starts with the typed digits
   cands = typed ? words.filter(x => x.n.startsWith(typed)).map(x => x.w) : [];
-  sel = 0;
   candEl.innerHTML = "";
   cands.slice(0, 12).forEach((w, i) => {
     const s = document.createElement("span");
@@ -70,14 +76,11 @@ function refresh() {
     s.onclick = () => pick(i);
     candEl.appendChild(s);
   });
-  statusEl.textContent = typed ? `${typed} → ${cands.length} match${cands.length===1?"":"es"}` : "";
+  statusEl.textContent = typed ? `${typed} → ${cands.length} match${cands.length===1?"":"es"}` : (words.length ? `${words.length} words` : "loading…");
   outEl.textContent = text + (typed ? "[" + typed + "]" : "");
 }
 
-function pressDigit(d) {
-  typed += d;
-  refresh();
-}
+function pressDigit(d) { typed += d; refresh(); }
 
 function pick(i) {
   const w = cands[i];
@@ -87,7 +90,7 @@ function pick(i) {
   refresh();
 }
 
-function addChar(c) { text += c; refresh(); }
+function addChar(c) { if (typed) pick(0); text += c; refresh(); }
 
 function backspace() {
   if (typed) typed = typed.slice(0, -1);
@@ -97,18 +100,18 @@ function backspace() {
 
 function clearAll() { typed = ""; text = ""; refresh(); }
 
-// Keyboard: digits 1-8 type digits, Enter/Space picks first candidate, Backspace deletes
+// Keyboard: 2-9 type digits, 0 space, 1 period, Enter picks first match, Backspace deletes, Escape clears
 document.addEventListener("keydown", e => {
-  if (/^[1-8]$/.test(e.key)) { pressDigit(e.key); e.preventDefault(); }
-  else if (e.key === "Enter" || (e.key === " " && typed)) { pick(0); e.preventDefault(); }
-  else if (e.key === " ") { addChar(" "); e.preventDefault(); }
+  if (/^[2-9]$/.test(e.key)) { pressDigit(e.key); e.preventDefault(); }
+  else if (e.key === "0") { addChar(" "); e.preventDefault(); }
+  else if (e.key === "1") { addChar("."); e.preventDefault(); }
+  else if (e.key === "Enter") { pick(0); e.preventDefault(); }
   else if (e.key === "Backspace") { backspace(); e.preventDefault(); }
-  else if (e.key === "Escape") clearAll();
+  else if (e.key === "Escape" || e.key === "*") clearAll();
 });
 
 fetch("words.json").then(r => r.json()).then(data => {
   words = data.words;
-  statusEl.textContent = `${words.length} words loaded`;
   refresh();
 }).catch(err => { statusEl.textContent = "could not load words.json: " + err; });
 </script>
