@@ -60,6 +60,7 @@
   <button id="speedBtn">1×</button>
   <button id="brushBtn">Brush 6</button>
   <button id="smearBtn">Binary</button>
+  <button id="colourBtn">Colour off</button>
 </div>
 
 <div id="sheet">
@@ -139,30 +140,67 @@ void main(){
 // Neighbourhood bits are row-major, top row first, centre = bit 4 (same as the Processing sketch)
 const FS_STEP = `#version 300 es
 precision highp float;
-uniform highp sampler2D uState;
+uniform highp sampler2D uState;   // r = brightness, g = colour bin / 16
 uniform highp sampler2D uRule;
 uniform ivec2 uSize;
-uniform float uGain;   // how fast an "on" cell brightens (1 = instant, binary mode)
-uniform float uFade;   // how fast an "off" cell darkens (1 = instant, binary mode)
+uniform float uGain;
+uniform float uFade;
+uniform float uMut;               // chance per live cell per step of taking a random colour
+uniform float uSeed;
+uniform vec3 uDisc;    // x, y, radius: a disc that takes colour uDiscHue (radius 0 = none)
+uniform float uDiscHue;
 out vec4 o;
+
+float rnd(ivec2 p, float s){
+  uint h = uint(p.x) * 1973u + uint(p.y) * 9277u + uint(s) * 26699u;
+  h = (h ^ (h >> 15)) * 2246822519u;
+  h = h ^ (h >> 13);
+  h *= 3266489917u;
+  h ^= h >> 16;
+  return float(h & 0xffffu) / 65535.0;
+}
+
 void main(){
   ivec2 p = ivec2(gl_FragCoord.xy);
   int idx = 0;
+  int votes[16];
+  for (int k = 0; k < 16; k++) votes[k] = 0;
+  int nOn = 0;
   for (int dy = -1; dy <= 1; dy++) {
     for (int dx = -1; dx <= 1; dx++) {
       int bit = (dy + 1) * 3 + (dx + 1);
       ivec2 q = p + ivec2(dx, dy);
-      // no wrap-around: outside the grid counts as dead
       if (q.x >= 0 && q.y >= 0 && q.x < uSize.x && q.y < uSize.y) {
-        if (texelFetch(uState, q, 0).r > 0.5) idx |= 1 << bit;
+        vec4 s = texelFetch(uState, q, 0);
+        if (s.r > 0.5) {
+          idx |= 1 << bit;
+          nOn++;
+          votes[int(floor(s.g * 16.0 + 0.5)) & 15]++;
+        }
       }
     }
   }
-  // rule bytes are 0 or 1, which read back as 0.0 or 1/255 from a normalised texture
   bool on = texelFetch(uRule, ivec2(idx, 0), 0).r > 0.0;
-  float v = texelFetch(uState, p, 0).r;
+  vec4 cur = texelFetch(uState, p, 0);
+  float v = cur.r;
   float nv = on ? v + uGain * (1.0 - v) : v * (1.0 - uFade);
-  o = vec4(clamp(nv, 0.0, 1.0), 0.0, 0.0, 1.0);
+  float hue = cur.g;
+  if (on) {
+    if (v < 0.5 && nOn > 0) {
+      // newly lit: take the most common colour among live neighbours (random tie-break)
+      int start = int(floor(rnd(p, uSeed + 7.0) * 16.0));
+      int best = start, bc = -1;
+      for (int j = 0; j < 16; j++) {
+        int k = (start + j) & 15;
+        if (votes[k] > bc) { bc = votes[k]; best = k; }
+      }
+      hue = float(best) / 16.0;
+    }
+    // mutation keeps colour borders moving instead of freezing
+    if (rnd(p, uSeed) < uMut) hue = floor(rnd(p, uSeed + 1.0) * 16.0) / 16.0;
+    if (uDisc.z > 0.0 && distance(vec2(p) + 0.5, uDisc.xy) < uDisc.z) hue = uDiscHue;
+  }
+  o = vec4(clamp(nv, 0.0, 1.0), hue, 0.0, 1.0);
 }`;
 
 const FS_PAINT = `#version 300 es
@@ -172,23 +210,26 @@ uniform int uMode;        // 0 keep, 1 brush, 2 random, 3 clear
 uniform vec2 uCenter;     // grid coordinates
 uniform float uRadius;    // grid cells
 uniform float uValue;
+uniform float uHue;       // colour bin / 16 for brush strokes
 uniform float uSeed;
 out vec4 o;
 void main(){
-  float v = texelFetch(uState, ivec2(gl_FragCoord.xy), 0).r;
+  vec4 c = texelFetch(uState, ivec2(gl_FragCoord.xy), 0);
+  float v = c.r, h = c.g;
   if (uMode == 1) {
-    if (distance(gl_FragCoord.xy, uCenter) <= uRadius) v = uValue;
+    if (distance(gl_FragCoord.xy, uCenter) <= uRadius) { v = uValue; h = uHue; }
   } else if (uMode == 2) {
-    uint h = uint(gl_FragCoord.x) * 1973u + uint(gl_FragCoord.y) * 9277u + uint(uSeed) * 26699u;
-    h = (h ^ (h >> 15)) * 2246822519u;
-    h = h ^ (h >> 13);
-    h *= 3266489917u;
-    h ^= h >> 16;
-    v = float(h & 0xffffu) / 65535.0 < 0.35 ? 1.0 : 0.0;
+    uint s = uint(gl_FragCoord.x) * 1973u + uint(gl_FragCoord.y) * 9277u + uint(uSeed) * 26699u;
+    s = (s ^ (s >> 15)) * 2246822519u;
+    s = s ^ (s >> 13);
+    s *= 3266489917u;
+    s ^= s >> 16;
+    v = float(s & 0xffffu) / 65535.0 < 0.35 ? 1.0 : 0.0;
+    h = 0.0;   // one shared colour to start; mutation creates new ones
   } else if (uMode == 3) {
-    v = 0.0;
+    v = 0.0; h = 0.0;
   }
-  o = vec4(v, 0.0, 0.0, 1.0);
+  o = vec4(v, h, 0.0, 1.0);
 }`;
 
 // Shows the grid "cover"-fitted to the canvas: uOff and uScale map grid to canvas pixels
@@ -197,12 +238,21 @@ precision highp float;
 uniform highp sampler2D uState;
 uniform vec2 uOff;
 uniform float uScale;
+uniform int uColour;      // 1 = colour bins on
 out vec4 o;
+
+vec3 hsv2rgb(float h, float s, float v){
+  vec3 k = mod(vec3(h) + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0), 1.0) * 6.0 - 3.0;
+  return v * mix(vec3(1.0), clamp(abs(k) - 1.0, 0.0, 1.0), s);
+}
 void main(){
   vec2 g = (gl_FragCoord.xy - uOff) / uScale;
   if (g.x < 0.0 || g.y < 0.0 || g.x >= 512.0 || g.y >= 512.0) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
-  float a = texelFetch(uState, ivec2(g), 0).r;
-  o = vec4(mix(vec3(0.02, 0.03, 0.04), vec3(0.62, 1.0, 0.71), a), 1.0);
+  vec4 c = texelFetch(uState, ivec2(g), 0);
+  vec3 col = uColour == 1
+    ? hsv2rgb(c.g, 0.85, 1.0) * c.r
+    : mix(vec3(0.02, 0.03, 0.04), vec3(0.62, 1.0, 0.71), c.r);
+  o = vec4(col, 1.0);
 }`;
 
 function compile(type, src) {
@@ -287,6 +337,8 @@ function pass(prog, setup) {
 
 let generation = 0;
 // binary life: gain 1, fade 1. smear: gentler values chosen with the sliders
+let colourMode = false;
+let mutRate = 0.0;      // per live cell per step (0: colour comes from seeds)
 let smear = false;
 let smearGain = 0.35, smearFade = 0.08;
 function stepOnce() {
@@ -297,13 +349,21 @@ function stepOnce() {
     gl.uniform2i(progStep.u.uSize, N, N);
     gl.uniform1f(progStep.u.uGain, smear ? smearGain : 1.0);
     gl.uniform1f(progStep.u.uFade, smear ? smearFade : 1.0);
+    gl.uniform1f(progStep.u.uMut, colourMode ? mutRate : 0.0);
+    gl.uniform1f(progStep.u.uSeed, Math.random() * 1000);
+    // colour seeds: every so often a disc of new colour appears; it spreads by copying neighbours
+    const seeding = colourMode && generation % 40 === 0;
+    gl.uniform3f(progStep.u.uDisc, Math.random() * N, Math.random() * N, seeding ? 10 : 0);
+    gl.uniform1f(progStep.u.uDiscHue, Math.floor(Math.random() * 16) / 16);
   });
   generation++;
 }
 
+let curHue = 0;        // colour bin / 16 used by brush strokes
 function paint(mode, gx, gy, radius, value, seed) {
   pass(progPaint, () => {
     gl.uniform1i(progPaint.u.uMode, mode);
+    gl.uniform1f(progPaint.u.uHue, curHue);
     gl.uniform2f(progPaint.u.uCenter, gx, gy);
     gl.uniform1f(progPaint.u.uRadius, radius);
     gl.uniform1f(progPaint.u.uValue, value);
@@ -331,6 +391,7 @@ function show() {
   gl.uniform1i(progShow.u.uState, 0);
   gl.uniform2f(progShow.u.uOff, viewOff[0], viewOff[1]);
   gl.uniform1f(progShow.u.uScale, viewScale);
+  gl.uniform1i(progShow.u.uColour, colourMode ? 1 : 0);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
@@ -549,6 +610,12 @@ smearBtn.onclick = () => {
 const gainEl = document.getElementById("gain"), fadeEl = document.getElementById("fade");
 gainEl.oninput = () => { smearGain = Number(gainEl.value); document.getElementById("gainV").textContent = smearGain.toFixed(2); };
 fadeEl.oninput = () => { smearFade = Number(fadeEl.value); document.getElementById("fadeV").textContent = smearFade.toFixed(2); };
+const colourBtn = document.getElementById("colourBtn");
+colourBtn.onclick = () => {
+  colourMode = !colourMode;
+  colourBtn.textContent = colourMode ? "Colour on" : "Colour off";
+  colourBtn.classList.toggle("on", colourMode);
+};
 const brushSizes = [3, 6, 12, 20];
 let brushIdx = 1;
 document.getElementById("brushBtn").onclick = e => {
@@ -617,6 +684,7 @@ document.getElementById("copyHex").onclick = () => {
 let drawing = null;
 simCanvas.addEventListener("pointerdown", e => {
   drawing = e.button === 2 ? 0 : 1;
+  curHue = colourMode ? Math.floor(Math.random() * 16) / 16 : 0;
   const [gx, gy] = screenToGrid(e.clientX, e.clientY);
   paint(1, gx, gy, brushSizes[brushIdx], drawing, 0);
   simCanvas.setPointerCapture(e.pointerId);
