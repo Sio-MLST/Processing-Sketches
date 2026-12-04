@@ -2,57 +2,74 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Big-Gol 512 (WebGL2)</title>
 <style>
-  body { margin:0; background:#0b0f14; color:#d8dee9; font:13px/1.4 system-ui, sans-serif; }
-  header { padding:10px 14px; border-bottom:1px solid #1d2630; display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
-  header h1 { font-size:16px; margin:0; font-weight:600; }
-  #sim { display:block; width:512px; height:512px; image-rendering:pixelated; background:#000; border:1px solid #1d2630; }
-  main { display:flex; gap:16px; padding:14px; flex-wrap:wrap; align-items:flex-start; }
-  .panel { display:flex; flex-direction:column; gap:8px; min-width:260px; }
-  button, input { font:inherit; color:inherit; background:#141b23; border:1px solid #2a3642; border-radius:4px; padding:4px 9px; }
-  button { cursor:pointer; }
-  button:hover { border-color:#4c6a80; }
+  html, body { margin:0; height:100%; background:#000; color:#d8dee9; font:14px/1.35 system-ui, sans-serif; overflow:hidden; }
+  #sim { position:fixed; inset:0; width:100vw; height:100vh; display:block; touch-action:none; background:#000; }
+  button, input { font:inherit; color:inherit; background:#141b23cc; border:1px solid #2a3642; border-radius:8px; padding:0 12px; min-height:44px; box-sizing:border-box; }
+  button { cursor:pointer; touch-action:manipulation; }
   button.on { background:#1f4d33; border-color:#3f9d66; }
-  input[type=text] { width:100%; box-sizing:border-box; }
+  button:active { background:#243240; }
+  input[type=text] { width:100%; }
   input.bad { border-color:#c0504d; color:#ffb4b0; }
-  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+
+  #hud { position:fixed; left:0; right:0; bottom:0; padding:10px; padding-bottom:calc(10px + env(safe-area-inset-bottom));
+         display:flex; gap:8px; justify-content:center; flex-wrap:wrap; pointer-events:none; }
+  #hud > * { pointer-events:auto; }
+  #gen { position:fixed; top:calc(8px + env(safe-area-inset-top)); left:10px; color:#9fb3c8; font-size:12px; background:#0b0f14aa; padding:2px 6px; border-radius:4px; pointer-events:none; }
+
+  #sheet { position:fixed; left:0; right:0; bottom:0; height:92vh; background:#0b0f14; border-top:1px solid #2a3642; border-radius:14px 14px 0 0;
+           transform:translateY(105%); transition:transform .22s ease; display:flex; flex-direction:column; }
+  #sheet.open { transform:translateY(0); }
+  #sheetHead { display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid #1d2630; }
+  #sheetHead h2 { font-size:16px; margin:0; flex:1; }
+  #sheetBody { overflow-y:auto; -webkit-overflow-scrolling:touch; padding:10px 12px 28px; display:flex; flex-direction:column; gap:10px; }
+  #sheetBody > * { flex-shrink:0; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .scroll-row { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
+  .scroll-row button { flex:0 0 auto; }
+  #prevWrap { display:flex; gap:10px; align-items:center; }
+  #preview { width:132px; height:132px; border:1px solid #1d2630; background:#000; border-radius:6px; flex:0 0 auto; }
+  #tip { color:#9fb3c8; min-height:1.4em; font-size:13px; }
+  #rules { display:block; background:#0b0f14; border:1px solid #1d2630; border-radius:6px; width:100%; touch-action:pan-y; }
   .hint { color:#7f8c99; font-size:12px; }
-  #rules { display:block; cursor:pointer; background:#0b0f14; border:1px solid #1d2630; max-width:100%; }
-  #tip { color:#9fb3c8; min-height:1.4em; }
-  #err { color:#ffb4b0; }
-  label { display:flex; gap:6px; align-items:center; }
+  #err { position:fixed; top:8px; left:50%; transform:translateX(-50%); color:#ffb4b0; background:#2a0f0f; padding:4px 10px; border-radius:6px; }
+  #err:empty { display:none; }
 </style>
 </head>
 <body>
-<header>
-  <h1>Big-Gol 512</h1>
-  <span class="hint">512-entry neighbourhood rule, WebGL2 shaders</span>
-  <span id="gen" class="hint"></span>
-  <span id="err"></span>
-</header>
+<canvas id="sim"></canvas>
+<div id="gen"></div>
+<div id="err"></div>
 
-<main>
-  <div class="panel">
-    <canvas id="sim" width="512" height="512"></canvas>
-    <div class="row">
-      <button id="run">Pause</button>
-      <button id="step">Step</button>
-      <button id="rand">Random</button>
-      <button id="clear">Clear</button>
-    </div>
-    <label>Speed <input id="speed" type="range" min="1" max="8" value="2"></label>
-    <label>Brush <input id="brush" type="range" min="2" max="30" value="6"></label>
-    <div class="hint">Left drag: draw alive. Right drag: erase.</div>
+<div id="hud">
+  <button id="rulesBtn">Rules</button>
+  <button id="run">Pause</button>
+  <button id="step">Step</button>
+  <button id="rand">Random</button>
+  <button id="clear">Clear</button>
+  <button id="speedBtn">1×</button>
+  <button id="brushBtn">Brush 6</button>
+</div>
+
+<div id="sheet">
+  <div id="sheetHead">
+    <h2>Rule</h2>
+    <button id="closeSheet">Done</button>
   </div>
-
-  <div class="panel" style="flex:1; min-width:320px;">
-    <div class="row">
-      <input id="bs" type="text" placeholder="B3/S23" style="max-width:180px">
-      <button id="applyBS">Apply B/S</button>
+  <div id="sheetBody">
+    <div id="prevWrap">
+      <canvas id="preview" width="264" height="264"></canvas>
+      <div style="display:flex; flex-direction:column; gap:8px; flex:1; min-width:0;">
+        <div class="hint">Live preview. Tap a tile to flip it.</div>
+        <div class="row">
+          <input id="bs" type="text" placeholder="B3/S23" autocomplete="off" autocapitalize="characters">
+        </div>
+        <div class="row"><button id="applyBS">Apply B/S</button></div>
+      </div>
     </div>
-    <div class="row">
+    <div class="scroll-row">
       <button data-p="life">Life</button>
       <button data-p="highlife">HighLife</button>
       <button data-p="seeds">Seeds</button>
@@ -61,15 +78,17 @@
       <button data-p="coral">Coral</button>
     </div>
     <div class="row">
-      <input id="hex" type="text" placeholder="512-bit rule as 128 hex digits">
-      <button id="applyHex">Load</button>
-      <button id="copyHex">Copy</button>
+      <input id="hex" type="text" placeholder="512-bit rule as 128 hex digits" autocomplete="off">
     </div>
-    <div class="hint">Each tile is one neighbourhood: 3×3 cells, centre ringed. Click to flip the outcome: green = alive next step. Rows are grouped by live neighbours (0–8).</div>
+    <div class="row">
+      <button id="applyHex">Load hex</button>
+      <button id="copyHex">Copy hex</button>
+    </div>
     <div id="tip"></div>
     <canvas id="rules"></canvas>
+    <div class="hint">Each tile is one neighbourhood: 3×3 cells, centre ringed. Green = alive next step. Rows group patterns by live neighbours (0–8).</div>
   </div>
-</main>
+</div>
 
 <script>
 const N = 512;
@@ -88,8 +107,7 @@ void main(){
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
-// One generation. The 3x3 neighbourhood is packed into a 9-bit index, bit 4 is the centre,
-// the same bit order as the Processing sketch (top row first). The rule is a 512x1 texture.
+// Neighbourhood bits are row-major, top row first, centre = bit 4 (same as the Processing sketch)
 const FS_STEP = `#version 300 es
 precision highp float;
 uniform highp sampler2D uState;
@@ -111,13 +129,12 @@ void main(){
   o = vec4(v, 0.0, 0.0, 1.0);
 }`;
 
-// Paint / random / clear, one texture pass
 const FS_PAINT = `#version 300 es
 precision highp float;
 uniform highp sampler2D uState;
 uniform int uMode;        // 0 keep, 1 brush, 2 random, 3 clear
-uniform vec2 uCenter;
-uniform float uRadius;
+uniform vec2 uCenter;     // grid coordinates
+uniform float uRadius;    // grid cells
 uniform float uValue;
 uniform float uSeed;
 out vec4 o;
@@ -138,13 +155,17 @@ void main(){
   o = vec4(v, 0.0, 0.0, 1.0);
 }`;
 
+// Shows the grid "cover"-fitted to the canvas: uOff and uScale map grid to canvas pixels
 const FS_SHOW = `#version 300 es
 precision highp float;
 uniform highp sampler2D uState;
-uniform vec2 uRes;
+uniform vec2 uOff;
+uniform float uScale;
 out vec4 o;
 void main(){
-  float a = texture(uState, gl_FragCoord.xy / uRes).r;
+  vec2 g = (gl_FragCoord.xy - uOff) / uScale;
+  if (g.x < 0.0 || g.y < 0.0 || g.x >= 512.0 || g.y >= 512.0) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  float a = texelFetch(uState, ivec2(g), 0).r;
   o = vec4(mix(vec3(0.02, 0.03, 0.04), vec3(0.62, 1.0, 0.71), a), 1.0);
 }`;
 
@@ -163,7 +184,10 @@ function program(fsSrc) {
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
   const u = {};
   const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-  for (let i = 0; i < n; i++) u[gl.getActiveUniform(p, i).name] = gl.getUniformLocation(p, gl.getActiveUniform(p, i).name);
+  for (let i = 0; i < n; i++) {
+    const info = gl.getActiveUniform(p, i);
+    u[info.name] = gl.getUniformLocation(p, info.name);
+  }
   return { p, u };
 }
 
@@ -194,7 +218,7 @@ function makeStateTex() {
 const states = [makeStateTex(), makeStateTex()];
 let cur = 0;
 
-const rule = new Uint8Array(512);            // the rule table, one byte per neighbourhood
+const rule = new Uint8Array(512);   // one byte per neighbourhood
 const ruleTex = gl.createTexture();
 gl.bindTexture(gl.TEXTURE_2D, ruleTex);
 gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 512, 1, 0, gl.RED, gl.UNSIGNED_BYTE, rule);
@@ -222,6 +246,7 @@ function pass(prog, setup) {
   cur = 1 - cur;
 }
 
+let generation = 0;
 function stepOnce() {
   pass(progStep, () => {
     gl.activeTexture(gl.TEXTURE1);
@@ -232,15 +257,26 @@ function stepOnce() {
   generation++;
 }
 
-function paint(mode, cx, cy, radius, value, seed) {
+function paint(mode, gx, gy, radius, value, seed) {
   pass(progPaint, () => {
     gl.uniform1i(progPaint.u.uMode, mode);
-    gl.uniform2f(progPaint.u.uCenter, cx, cy);
+    gl.uniform2f(progPaint.u.uCenter, gx, gy);
     gl.uniform1f(progPaint.u.uRadius, radius);
     gl.uniform1f(progPaint.u.uValue, value);
     gl.uniform1f(progPaint.u.uSeed, seed);
   });
 }
+
+// ---------- fullscreen view (cover) ----------
+let viewScale = 1, viewOff = [0, 0];
+function resizeSim() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.round(window.innerWidth * dpr), h = Math.round(window.innerHeight * dpr);
+  simCanvas.width = w; simCanvas.height = h;
+  viewScale = Math.max(w, h) / N;                        // square grid covers the screen
+  viewOff = [(w - N * viewScale) / 2, (h - N * viewScale) / 2];
+}
+window.addEventListener("resize", resizeSim);
 
 function show() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -249,16 +285,24 @@ function show() {
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, states[cur].tex);
   gl.uniform1i(progShow.u.uState, 0);
-  gl.uniform2f(progShow.u.uRes, simCanvas.width, simCanvas.height);
+  gl.uniform2f(progShow.u.uOff, viewOff[0], viewOff[1]);
+  gl.uniform1f(progShow.u.uScale, viewScale);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// screen (CSS px) -> grid coordinates
+function screenToGrid(clientX, clientY) {
+  const r = simCanvas.getBoundingClientRect();
+  const cx = (clientX - r.left) * simCanvas.width / r.width;
+  const cy = simCanvas.height - (clientY - r.top) * simCanvas.height / r.height;  // GL origin bottom-left
+  return [(cx - viewOff[0]) / viewScale, (cy - viewOff[1]) / viewScale];
 }
 
 // ---------- rules ----------
 function popcount(x) { let c = 0; while (x) { c += x & 1; x >>= 1; } return c; }
-function neighbours(i) { return popcount(i) - ((i >> 4) & 1); }   // live neighbours in the 3x3 block minus centre
+function neighbours(i) { return popcount(i) - ((i >> 4) & 1); }
 
 function fromBS(birth, survive) {
-  // B/S: birth on the listed neighbour counts, survive on the listed counts
   for (let i = 0; i < 512; i++) {
     const c = (i >> 4) & 1, n = neighbours(i);
     rule[i] = c ? (survive.includes(n) ? 1 : 0) : (birth.includes(n) ? 1 : 0);
@@ -295,70 +339,65 @@ function parseBS(src) {
   if (!m) return null;
   return [[...m[1]].map(Number), [...m[2]].map(Number)];
 }
-function bsString() {
-  // only meaningful when the table is a plain B/S rule (centre-independent)
-  const birth = [], survive = [];
-  for (let n = 0; n <= 8; n++) {
-    const d = rule[nIdx(n, 0)], a = rule[nIdx(n, 1)];
-    if (d) birth.push(n);
-    if (a) survive.push(n);
-  }
-  return `B${birth.join("")}/S${survive.join("")}`;
-}
 function nIdx(n, centre) {
-  // any index with n live neighbours and the given centre (the lowest one)
   for (let i = 0; i < 512; i++) if (((i >> 4) & 1) === centre && neighbours(i) === n) return i;
   return 0;
 }
 function isBS() {
   for (let i = 0; i < 512; i++) {
     const c = (i >> 4) & 1, n = neighbours(i);
-    const ref = rule[nIdx(n, c)];
-    if (rule[i] !== ref) return false;
+    if (rule[i] !== rule[nIdx(n, c)]) return false;
   }
   return true;
 }
+function bsString() {
+  const birth = [], survive = [];
+  for (let n = 0; n <= 8; n++) {
+    if (rule[nIdx(n, 0)]) birth.push(n);
+    if (rule[nIdx(n, 1)]) survive.push(n);
+  }
+  return `B${birth.join("")}/S${survive.join("")}`;
+}
 
-// ---------- rule editor canvas ----------
+// ---------- rule editor canvas (responsive) ----------
 const rulesCanvas = document.getElementById("rules");
 const rctx = rulesCanvas.getContext("2d");
-const TILE = 34, GAP = 6, COLS = 24, LABEL = 38, PAD = 10;
-const tiles = [];   // { i, x, y, w, h }
+const GAP = 6, LABEL = 36, PAD = 8;
+let TILE = 30, COLS = 16;
+const tiles = [];
+let rowsLayout = [];
 function layoutTiles() {
+  const cssW = rulesCanvas.clientWidth || 320;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  TILE = cssW < 420 ? 26 : 34;
+  COLS = Math.max(4, Math.floor((cssW - LABEL - PAD * 2) / (TILE + GAP)));
   tiles.length = 0;
+  rowsLayout = [];
   let y = PAD;
-  const rows = [];
   for (let n = 0; n <= 8; n++) {
     const idx = [];
     for (let i = 0; i < 512; i++) if (neighbours(i) === n) idx.push(i);
-    rows.push({ n, idx });
-  }
-  let maxRowW = 0;
-  for (const r of rows) {
-    r.y = y;
-    let x = LABEL + PAD;
-    let col = 0, line = 0;
-    for (const i of r.idx) {
-      tiles.push({ i, x: x + col * (TILE + GAP), y: y + line * (TILE + GAP), w: TILE, h: TILE });
-      col++;
-      if (col === COLS) { col = 0; line++; }
-    }
-    const lines = Math.ceil(r.idx.length / COLS);
+    const lines = Math.ceil(idx.length / COLS);
+    rowsLayout.push({ n, y, lines });
+    idx.forEach((i, k) => {
+      const col = k % COLS, line = Math.floor(k / COLS);
+      tiles.push({ i, x: LABEL + col * (TILE + GAP), y: y + line * (TILE + GAP), w: TILE, h: TILE });
+    });
     y += lines * (TILE + GAP) + 8;
-    maxRowW = Math.max(maxRowW, LABEL + PAD + Math.min(COLS, r.idx.length) * (TILE + GAP));
-    r.lines = lines;
   }
-  rulesCanvas.width = maxRowW + PAD;
-  rulesCanvas.height = y + PAD;
-  rulesCanvas.dataset.rows = JSON.stringify(rows.map(r => ({ n: r.n, y: r.y, lines: r.lines })));
+  const cssH = y + PAD;
+  rulesCanvas.style.height = cssH + "px";
+  rulesCanvas.width = Math.round(cssW * dpr);
+  rulesCanvas.height = Math.round(cssH * dpr);
+  rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
-function drawTiles(hover) {
-  const dpr = 1;
+let hoverIdx = null;
+function drawTiles() {
+  const cssW = rulesCanvas.clientWidth, cssH = rulesCanvas.clientHeight;
   rctx.fillStyle = "#0b0f14";
-  rctx.fillRect(0, 0, rulesCanvas.width, rulesCanvas.height);
+  rctx.fillRect(0, 0, cssW, cssH);
   rctx.font = "12px system-ui, sans-serif";
-  const rows = JSON.parse(rulesCanvas.dataset.rows);
-  for (const r of rows) {
+  for (const r of rowsLayout) {
     rctx.fillStyle = "#7f8c99";
     rctx.fillText(`n=${r.n}`, PAD, r.y + TILE / 2 + 4);
   }
@@ -366,70 +405,87 @@ function drawTiles(hover) {
     const i = t.i;
     rctx.fillStyle = rule[i] ? "#1f4d33" : "#161d25";
     rctx.fillRect(t.x, t.y, t.w, t.h);
-    if (hover === i) { rctx.strokeStyle = "#e6edf3"; rctx.lineWidth = 2; rctx.strokeRect(t.x + 1, t.y + 1, t.w - 2, t.h - 2); }
+    if (hoverIdx === i) { rctx.strokeStyle = "#e6edf3"; rctx.lineWidth = 2; rctx.strokeRect(t.x + 1, t.y + 1, t.w - 2, t.h - 2); }
     const cell = (t.w - 8) / 3;
     for (let k = 0; k < 9; k++) {
       const cx = t.x + 4 + (k % 3) * cell, cy = t.y + 4 + Math.floor(k / 3) * cell;
       rctx.fillStyle = (i >> k) & 1 ? "#e6edf3" : "#2a3642";
       rctx.fillRect(cx + 1, cy + 1, cell - 2, cell - 2);
     }
-    // ring the centre cell, so you can tell centre-alive from centre-dead tiles
     const ccx = t.x + 4 + cell, ccy = t.y + 4 + cell;
     rctx.strokeStyle = (i >> 4) & 1 ? "#9fb3c8" : "#50606e";
     rctx.lineWidth = 1;
     rctx.strokeRect(ccx + 1.5, ccy + 1.5, cell - 3, cell - 3);
   }
 }
-function tileAt(mx, my) {
-  for (const t of tiles) if (mx >= t.x && mx < t.x + t.w && my >= t.y && my < t.y + t.h) return t;
+function tileAt(cx, cy) {
+  for (const t of tiles) if (cx >= t.x && cx < t.x + t.w && cy >= t.y && cy < t.y + t.h) return t;
   return null;
 }
 function describe(i) {
   const c = (i >> 4) & 1 ? "alive" : "dead";
   return `centre ${c}, ${neighbours(i)} live neighbours → ${rule[i] ? "ALIVE" : "dead"} next step`;
 }
-
-let hoverIdx = null;
-rulesCanvas.addEventListener("mousemove", e => {
+function cssPoint(e) {
   const r = rulesCanvas.getBoundingClientRect();
-  const t = tileAt((e.clientX - r.left) * rulesCanvas.width / r.width, (e.clientY - r.top) * rulesCanvas.height / r.height);
+  return [e.clientX - r.left, e.clientY - r.top];
+}
+rulesCanvas.addEventListener("pointermove", e => {
+  const [x, y] = cssPoint(e);
+  const t = tileAt(x, y);
   hoverIdx = t ? t.i : null;
   document.getElementById("tip").textContent = t ? `#${t.i}: ${describe(t.i)}` : "";
-  drawTiles(hoverIdx);
+  drawTiles();
 });
-rulesCanvas.addEventListener("mouseleave", () => { hoverIdx = null; drawTiles(null); document.getElementById("tip").textContent = ""; });
+rulesCanvas.addEventListener("pointerleave", () => { hoverIdx = null; drawTiles(); });
 rulesCanvas.addEventListener("click", e => {
-  const r = rulesCanvas.getBoundingClientRect();
-  const t = tileAt((e.clientX - r.left) * rulesCanvas.width / r.width, (e.clientY - r.top) * rulesCanvas.height / r.height);
+  const [x, y] = cssPoint(e);
+  const t = tileAt(x, y);
   if (!t) return;
   rule[t.i] ^= 1;
   afterRuleChange();
+  document.getElementById("tip").textContent = `#${t.i}: ${describe(t.i)}`;
 });
 
 function afterRuleChange() {
   uploadRule();
-  drawTiles(hoverIdx);
-  const bs = isBS();
-  document.getElementById("bs").value = bs ? bsString() : "(custom 512-rule)";
-  document.getElementById("hex").value = ruleToHex();
-  document.getElementById("bs").classList.remove("bad");
-  document.getElementById("hex").classList.remove("bad");
-  document.getElementById("tip").textContent = "";
+  drawTiles();
+  const bsEl = document.getElementById("bs"), hexEl = document.getElementById("hex");
+  bsEl.value = isBS() ? bsString() : "custom rule";
+  hexEl.value = ruleToHex();
+  bsEl.classList.remove("bad");
+  hexEl.classList.remove("bad");
 }
 
-// ---------- UI wiring ----------
+// ---------- sheet and controls ----------
+const sheet = document.getElementById("sheet");
+document.getElementById("rulesBtn").onclick = () => { sheet.classList.add("open"); layoutTiles(); drawTiles(); };
+document.getElementById("closeSheet").onclick = () => sheet.classList.remove("open");
+
 let running = true;
-let generation = 0;
 const runBtn = document.getElementById("run");
-runBtn.onclick = () => { running = !running; runBtn.textContent = running ? "Pause" : "Run"; };
-document.getElementById("step").onclick = () => { running = false; runBtn.textContent = "Run"; stepOnce(); };
+runBtn.onclick = () => { running = !running; runBtn.textContent = running ? "Pause" : "Play"; };
+document.getElementById("step").onclick = () => { running = false; runBtn.textContent = "Play"; stepOnce(); };
 document.getElementById("rand").onclick = () => paint(2, 0, 0, 0, 0, Math.random() * 1000);
 document.getElementById("clear").onclick = () => paint(3, 0, 0, 0, 0, 0);
 
+const speeds = [1, 2, 4, 8];
+let speedIdx = 0;
+document.getElementById("speedBtn").onclick = e => {
+  speedIdx = (speedIdx + 1) % speeds.length;
+  e.target.textContent = speeds[speedIdx] + "×";
+};
+const brushSizes = [3, 6, 12, 20];
+let brushIdx = 1;
+document.getElementById("brushBtn").onclick = e => {
+  brushIdx = (brushIdx + 1) % brushSizes.length;
+  e.target.textContent = "Brush " + brushSizes[brushIdx];
+};
+
 document.getElementById("applyBS").onclick = () => {
-  const parsed = parseBS(document.getElementById("bs").value);
-  const bsEl = document.getElementById("bs");
-  if (!parsed) { bsEl.classList.add("bad"); return; }
+  const el = document.getElementById("bs");
+  const parsed = parseBS(el.value);
+  if (!parsed) { el.classList.add("bad"); return; }
   fromBS(parsed[0], parsed[1]);
   afterRuleChange();
 };
@@ -448,44 +504,45 @@ document.getElementById("copyHex").onclick = () => {
   document.getElementById("hex").value = s;
   navigator.clipboard && navigator.clipboard.writeText(s).catch(() => {});
 };
-const brushEl = document.getElementById("brush");
-const speedEl = document.getElementById("speed");
 
-// mouse painting on the simulation canvas
-let drawing = null;   // 1 = alive, 0 = erase
-function simCoords(e) {
-  const r = simCanvas.getBoundingClientRect();
-  return [(e.clientX - r.left) * N / r.width, N - (e.clientY - r.top) * N / r.height];
-}
-simCanvas.addEventListener("contextmenu", e => e.preventDefault());
+// painting on the fullscreen view: drag on the screen
+let drawing = null;
 simCanvas.addEventListener("pointerdown", e => {
   drawing = e.button === 2 ? 0 : 1;
-  const [x, y] = simCoords(e);
-  paint(1, x, y, Number(brushEl.value), drawing, 0);
+  const [gx, gy] = screenToGrid(e.clientX, e.clientY);
+  paint(1, gx, gy, brushSizes[brushIdx], drawing, 0);
   simCanvas.setPointerCapture(e.pointerId);
 });
 simCanvas.addEventListener("pointermove", e => {
   if (drawing === null) return;
-  const [x, y] = simCoords(e);
-  paint(1, x, y, Number(brushEl.value), drawing, 0);
+  const [gx, gy] = screenToGrid(e.clientX, e.clientY);
+  paint(1, gx, gy, brushSizes[brushIdx], drawing, 0);
 });
-window.addEventListener("pointerup", () => { drawing = null; });
+simCanvas.addEventListener("pointerup", () => { drawing = null; });
+simCanvas.addEventListener("pointercancel", () => { drawing = null; });
+simCanvas.addEventListener("contextmenu", e => e.preventDefault());
+
+// ---------- live preview in the sheet (copies the screen view) ----------
+const previewCanvas = document.getElementById("preview");
+const pctx = previewCanvas.getContext("2d");
 
 // ---------- main loop ----------
 function frame() {
-  if (running) for (let i = 0; i < Number(speedEl.value); i++) stepOnce();
+  if (running) for (let i = 0; i < speeds[speedIdx]; i++) stepOnce();
   show();
-  document.getElementById("gen").textContent = `generation ${generation}`;
+  if (sheet.classList.contains("open")) pctx.drawImage(simCanvas, 0, 0, previewCanvas.width, previewCanvas.height);
+  document.getElementById("gen").textContent = `gen ${generation}`;
   requestAnimationFrame(frame);
 }
 
 // ---------- start ----------
+resizeSim();
 fromBS(...PRESETS.life);
 layoutTiles();
 afterRuleChange();
-drawTiles(null);
-paint(2, 0, 0, 0, 0, 7);   // random starting field
+paint(2, 0, 0, 0, 0, 7);
 requestAnimationFrame(frame);
+window.addEventListener("resize", () => { if (sheet.classList.contains("open")) { layoutTiles(); drawTiles(); } });
 </script>
 </body>
 </html>
