@@ -6,14 +6,14 @@
 <title>TYPING (T9 web)</title>
 <style>
   body { margin:0; background:#000; color:#0f0; font-family: monospace; display:flex; flex-direction:column; align-items:center; min-height:100vh; }
-  #out { width:300px; min-height:2.5em; margin-top:16px; font-size:20px; word-wrap:break-word; border-bottom:1px solid #0f0; padding-bottom:6px; }
-  #cands { width:300px; min-height:2.5em; margin-top:8px; font-size:16px; line-height:1.6; }
+  #out { width:360px; height:60px; overflow:hidden; margin-top:16px; font-size:22px; word-wrap:break-word; border-bottom:1px solid #0f0; padding-bottom:6px; }
+  #cands { width:360px; height:150px; overflow-y:auto; margin-top:8px; font-size:18px; line-height:1.6; }
   #cands span { display:inline-block; margin:2px 6px 2px 0; padding:2px 6px; cursor:pointer; border:1px solid transparent; }
   #cands span:hover, #cands span.sel { border-color:#0f0; background:#031; }
-  #pad { display:grid; grid-template-columns:repeat(3,100px); gap:0; margin-top:16px; }
-  button { width:100px; height:100px; background:#e6e6e6; color:#000; border:0; font:14px monospace; cursor:pointer; }
+  #pad { display:grid; grid-template-columns:repeat(3,120px); gap:0; margin-top:16px; }
+  button { width:120px; height:120px; background:#e6e6e6; color:#000; border:0; font:18px monospace; cursor:pointer; }
   button:active { background:#999; }
-  button .d { display:block; font-size:28px; font-weight:bold; }
+  button .d { display:block; font-size:36px; font-weight:bold; }
   #bar { margin-top:10px; }
   #bar button { width:auto; height:40px; padding:0 12px; font-size:14px; }
   #status { margin-top:8px; font-size:12px; color:#080; }
