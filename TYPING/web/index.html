@@ -18,6 +18,7 @@
   button:active { background:#999; }
   button .d { display:block; font-size:26px; font-weight:bold; line-height:1; }
   button .l { display:block; font-size:12px; line-height:1.2; }
+  #cands span.gen { font-style:italic; }
 </style>
 </head>
 <body>
@@ -30,11 +31,14 @@
   <div id="pad"></div>
 </div>
 
+<script src="lm.js"></script>
 <script>
 // Nokia 3310 layout: 1 . , | 2 abc | 3 def / 4 ghi | 5 jkl | 6 mno / 7 pqrs | 8 tuv | 9 wxyz / * clear | 0 space | # back
 const KEYS = { 2:"abc", 3:"def", 4:"ghi", 5:"jkl", 6:"mno", 7:"pqrs", 8:"tuv", 9:"wxyz" };
 
 let words = [];        // [{w, n}] in dictionary order (most common first)
+let dictSet = new Set();
+let lmModel = null;    // tiny char LM from lm.json (see train_lm.py)
 let typed = "";        // digits pressed so far, e.g. "2253"
 let text = "";         // committed text
 let cands = [];
@@ -67,16 +71,26 @@ layout.forEach(k => {
 });
 
 function refresh() {
-  // Candidates = words whose T9 code starts with the typed digits
-  cands = typed ? words.filter(x => x.n.startsWith(typed)).map(x => x.w) : [];
+  // LM suggestions first (ranked by model), then dictionary words the LM did not already give
+  let gen = [];
+  if (typed && lmModel) {
+    gen = lmCandidates(lmModel, typed.split("").map(Number), { out: 12 }).map(x => x.w);
+  }
+  const dict = typed ? words.filter(x => x.n.startsWith(typed)).map(x => x.w) : [];
+  const seen = new Set();
+  cands = [];
+  for (const w of [...gen, ...dict]) if (!seen.has(w)) { seen.add(w); cands.push(w); }
+
   candEl.innerHTML = "";
-  cands.slice(0, 12).forEach((w, i) => {
+  cands.slice(0, 16).forEach((w, i) => {
     const s = document.createElement("span");
     s.textContent = w;
+    if (!dictSet.has(w)) s.className = "gen";
     s.onclick = () => pick(i);
     candEl.appendChild(s);
   });
-  statusEl.textContent = typed ? `${typed} → ${cands.length} match${cands.length===1?"":"es"}` : (words.length ? `${words.length} words` : "loading…");
+  const ready = lmModel && words.length;
+  statusEl.textContent = typed ? `${typed} → ${cands.length} suggestion${cands.length===1?"":"s"}` : (ready ? `${words.length} words + LM` : "loading…");
   outEl.textContent = text + (typed ? "[" + typed + "]" : "");
 }
 
@@ -110,10 +124,15 @@ document.addEventListener("keydown", e => {
   else if (e.key === "Escape" || e.key === "*") clearAll();
 });
 
-fetch("words.json").then(r => r.json()).then(data => {
+Promise.all([
+  fetch("words.json").then(r => r.json()),
+  fetch("lm.json").then(r => r.json()),
+]).then(([data, model]) => {
   words = data.words;
+  dictSet = new Set(words.map(x => x.w));
+  lmModel = model;
   refresh();
-}).catch(err => { statusEl.textContent = "could not load words.json: " + err; });
+}).catch(err => { statusEl.textContent = "could not load data: " + err; });
 </script>
 </body>
 </html>
